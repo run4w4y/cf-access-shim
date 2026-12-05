@@ -1,0 +1,75 @@
+name: Setup cf-access-shim
+description: >-
+  Download, verify, and install cf-access-shim onto PATH for running CLIs
+  against Cloudflare Access-protected endpoints.
+
+inputs:
+  version:
+    description: >-
+      Release tag to install (for example v0.1.0 or latest). Defaults to the
+      release pinned to this action revision.
+    required: false
+    default: "v0.1.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Download and install cf-access-shim
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "${RUNNER_OS:-}" in
+          Linux) os="linux" ;;
+          macOS) os="darwin" ;;
+          *) echo "::error::Unsupported RUNNER_OS: ${RUNNER_OS:-<unset>}" >&2; exit 1 ;;
+        esac
+        case "${RUNNER_ARCH:-}" in
+          X64) arch="amd64" ;;
+          ARM64) arch="arm64" ;;
+          *) echo "::error::Unsupported RUNNER_ARCH: ${RUNNER_ARCH:-<unset>}" >&2; exit 1 ;;
+        esac
+
+        repo="run4w4y/cf-access-shim"
+        version="${INPUT_VERSION}"
+        if [[ -z "$version" ]]; then
+          echo "::error::Input 'version' must not be empty" >&2
+          exit 1
+        elif [[ "$version" == "latest" ]]; then
+          latest_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")"
+          version="${latest_url##*/}"
+          if [[ -z "$version" || "$version" == "releases" || "$version" == "latest" ]]; then
+            echo "::error::Failed to resolve latest release tag for ${repo}" >&2
+            exit 1
+          fi
+        elif [[ "$version" != v* ]]; then
+          version="v${version}"
+        fi
+
+        archive="cf-access-shim_${version}_${os}_${arch}.tar.gz"
+        base_url="https://github.com/${repo}/releases/download/${version}"
+
+        tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/cf-access-shim-dl.XXXXXX")"
+        trap 'rm -rf "$tmp"' EXIT
+
+        curl -fsSL "${base_url}/${archive}" -o "$tmp/${archive}"
+        curl -fsSL "${base_url}/checksums.txt" -o "$tmp/checksums.txt"
+
+        expected="$(awk -v file="$archive" '$2 == file { print $1 }' "$tmp/checksums.txt")"
+        if [[ -z "$expected" ]]; then
+          echo "::error::Checksum entry for ${archive} not found in checksums.txt" >&2
+          exit 1
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+          printf '%s  %s\n' "$expected" "$tmp/${archive}" | sha256sum -c -
+        else
+          printf '%s  %s\n' "$expected" "$tmp/${archive}" | shasum -a 256 -c -
+        fi
+
+        bin_dir="${RUNNER_TEMP:-/tmp}/cf-access-shim/bin"
+        mkdir -p "$bin_dir"
+        tar -xzf "$tmp/${archive}" -C "$bin_dir" cf-access-shim
+        chmod 0755 "$bin_dir/cf-access-shim"
+        echo "$bin_dir" >> "$GITHUB_PATH"
+        "$bin_dir/cf-access-shim" --version
